@@ -15,15 +15,17 @@ function isPositiveDecimal(value) {
 
 function canonicalSource(bookId, url, mediaType) {
   const parsed = new URL(url);
-  if (url !== ORIGIN + parsed.pathname) return false;
+  const path = parsed.pathname + parsed.search;
+  if (url !== ORIGIN + path) return false;
 
   if (mediaType === 'image/png') {
-    return /^\/asset\/fonts\/[0-9]+\.png$/.test(parsed.pathname);
+    return /^\/asset\/fonts\/[0-9]+\.png$/.test(path);
   }
   if (mediaType !== 'text/html') return false;
-  if (parsed.pathname === '/book/' + bookId + '.html') return true;
+  if (path === '/book/' + bookId + '.html') return true;
 
-  const chapter = /^\/read\/([1-9][0-9]*)\/([1-9][0-9]*)\.html$/.exec(parsed.pathname);
+  // A chapter continues on ?page=2, ?page=3, ...; its first page has no query.
+  const chapter = /^\/read\/([1-9][0-9]*)\/[1-9][0-9]*\.html(?:\?page=(?:[2-9]|[1-9][0-9]+))?$/.exec(path);
   return chapter?.[1] === bookId;
 }
 

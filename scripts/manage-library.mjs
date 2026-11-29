@@ -31,6 +31,10 @@ function validateChapterCoverage(chapterIds, book) {
   return available;
 }
 
+function paragraphCount(chapters) {
+  return chapters.reduce((sum, chapter) => sum + chapter.paragraphs.length, 0);
+}
+
 async function readLibrary(folder, password) {
   const manifestPath = join(folder, manifestName);
   const files = await readdir(folder);
@@ -53,7 +57,9 @@ async function readLibrary(folder, password) {
     const book = JSON.parse(serialized);
     requireBookData(book);
     validateChapterCoverage(entry.chapterIds, book);
-    volumes.set(entry.id, { encrypted, serialized, missingGlyphs: book.missingGlyphs ?? 0 });
+    volumes.set(entry.id, {
+      encrypted, serialized, missingGlyphs: book.missingGlyphs ?? 0, paragraphs: paragraphCount(book.chapters),
+    });
   }
   if (!volumes.has(seed.id) || files.length !== volumes.size + Number(saved)) {
     throw new Error('Incomplete library state');
@@ -90,9 +96,13 @@ async function addBook(library, sourcePath, password) {
       console.log('Kept the existing copy because some previously saved chapters timed out.');
       return;
     }
-    if (missingGlyphs > previous.missingGlyphs || (
+    // Longer saved chapters mean the old copy lacked text, such as the later pages of each chapter.
+    const saved = new Set(previousIds);
+    const extended = paragraphCount(chapters.filter((_, position) => saved.has(chapterIds[position]))) >
+      previous.paragraphs;
+    if (!extended && (missingGlyphs > previous.missingGlyphs || (
       missingGlyphs > 0 && missingGlyphs === previous.missingGlyphs && chapterIds.length === previousIds.length
-    )) {
+    ))) {
       console.log('Kept the existing copy because the download did not improve coverage.');
       return;
     }
