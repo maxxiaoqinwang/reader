@@ -1,8 +1,8 @@
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { encryptBook } from './scripts/book-package.mjs';
+import { copyReaderScripts, readerFiles, readerPage } from './scripts/reader-site.mjs';
 
-const assets = ['index.html', 'reader.js', 'crypto.js'];
 const bookFile = 'book.json';
 
 async function readChapters(inputDir) {
@@ -54,10 +54,10 @@ async function writeSite(output, encryptedBook) {
   await mkdir(parent, { recursive: true });
   const staging = await mkdtemp(join(parent, `.${basename(output)}-`));
 
+  const assets = await readerFiles();
   try {
-    for (const asset of assets) {
-      await copyFile(new URL(`./locked-reader/${asset}`, import.meta.url), join(staging, asset));
-    }
+    await writeFile(join(staging, 'index.html'), await readerPage(), 'utf-8');
+    await copyReaderScripts(staging);
     await writeFile(join(staging, bookFile), encryptedBook, 'utf-8');
     await rename(staging, output);
   } catch (error) {

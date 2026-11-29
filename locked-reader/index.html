@@ -4,8 +4,15 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'self'; connect-src 'self' https://api.github.com; img-src blob:; style-src 'sha256-sAYsg10KChUfYUMrAEs8vX4/S3TXAUeMfE8xrr1Mruw='; form-action 'none'; base-uri 'none'">
+        content="default-src 'none'; script-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self' https://api.github.com; img-src 'self' blob:; style-src 'sha256-9hCNGRJRWUkVTwvoLuHWC3rHpfvvuKqZ4nHn4akoIWQ='; form-action 'none'; base-uri 'none'">
   <meta name="reader-sync-endpoint" content="">
+  <meta name="theme-color" content="#faf9f4">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="阅读器">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
   <title>我的在线阅读器</title>
   <style>
     * {
@@ -24,6 +31,8 @@
       --link: #1c5c81;
       --focus: #2c7296;
       --menu-shadow: 0 3px 16px #17251d26;
+      --reading-size: 1.0625rem;
+      --reading-leading: 1.9;
     }
 
     :root[data-theme="dark"] {
@@ -119,7 +128,7 @@
       outline-offset: 2px;
     }
 
-    #unlock, #chapter-menu {
+    #unlock, #chapter-menu, #chapter-continue, #chapter-actions button[aria-pressed="true"] {
       border-color: var(--accent);
       color: var(--on-accent);
       background: var(--accent);
@@ -166,6 +175,10 @@
       font-size: 0.875rem;
     }
 
+    #chapter-controls {
+      padding-bottom: 4.5rem;
+    }
+
     #chapter-title {
       margin: 1.75rem 0 1rem;
       font-size: 1.4rem;
@@ -175,19 +188,20 @@
 
     #chapter-body {
       margin: 0 0 2rem;
-      font-size: 1.0625rem;
-      line-height: 1.9;
+      font-size: var(--reading-size);
+      line-height: var(--reading-leading);
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
 
     #chapter-body p {
       margin: 0 0 0.85em;
+      scroll-margin-block-start: 0.5rem;
     }
 
     #chapter-body img {
+      width: 1em;
       height: 1em;
-      width: auto;
       vertical-align: -0.12em;
     }
 
@@ -196,13 +210,107 @@
       mix-blend-mode: screen;
     }
 
-    #chapter-menu, #chapter-corner {
+    #chapter-continue {
+      width: 100%;
+      min-height: 3.25rem;
+      font-size: 1.0625rem;
+      font-weight: 600;
+    }
+
+    #chapter-end {
+      margin: 0;
+      text-align: center;
+    }
+
+    #chapter-status {
+      position: fixed;
+      z-index: 2;
+      left: 50%;
+      bottom: max(4.5rem, calc(env(safe-area-inset-bottom) + 3.75rem));
+      width: max-content;
+      max-width: calc(100vw - 2rem);
+      margin: 0;
+      padding: 0.5rem 0.9rem;
+      border: 1px solid var(--line);
+      border-radius: 0.5rem;
+      background: var(--surface);
+      box-shadow: var(--menu-shadow);
+      font-size: 0.9375rem;
+      transform: translateX(-50%);
+    }
+
+    #chapter-status:empty {
+      visibility: hidden;
+    }
+
+    #chapter-navigation {
+      position: fixed;
+      z-index: 1;
+      right: max(0.875rem, env(safe-area-inset-right));
+      bottom: max(0.875rem, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column-reverse;
+      align-items: flex-end;
+      gap: 0.45rem;
+    }
+
+    #chapter-navigation[data-corner="left"] {
+      right: auto;
+      left: max(0.875rem, env(safe-area-inset-left));
+      align-items: flex-start;
+    }
+
+    #chapter-menu {
+      padding-inline: 0.9rem;
+      border-radius: 2rem;
+      box-shadow: var(--menu-shadow);
+    }
+
+    #chapter-menu[aria-expanded="false"] + #chapter-actions {
       display: none;
     }
 
     #chapter-actions {
-      display: flex;
+      display: grid;
       gap: 0.5rem;
+      width: min(19rem, calc(100vw - 1.75rem));
+      max-height: calc(100vh - 5rem);
+      max-height: calc(100dvh - 5rem);
+      overflow-y: auto;
+      padding: 0.6rem;
+      border: 1px solid var(--line);
+      border-radius: 0.6rem;
+      background: var(--surface);
+      box-shadow: var(--menu-shadow);
+    }
+
+    .menu-row {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .menu-row[hidden] {
+      display: none;
+    }
+
+    .menu-row > span, .menu-row > label {
+      flex: 0 0 2.25rem;
+      margin: 0;
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+
+    .menu-row > button, .menu-row > select {
+      flex: 1 1 0;
+      min-width: 0;
+      padding-inline: 0.4rem;
+    }
+
+    .menu-row > output {
+      flex: 0 0 2.25rem;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
     }
 
     #chapter-actions button:disabled {
@@ -218,58 +326,9 @@
         padding-inline: 0.5rem;
         font-size: 0.875rem;
       }
-
-      #chapter-controls {
-        padding-bottom: 3.5rem;
-      }
-
-      #chapter-navigation {
-        position: fixed;
-        z-index: 1;
-        right: max(0.875rem, env(safe-area-inset-right));
-        bottom: max(0.875rem, env(safe-area-inset-bottom));
-        display: flex;
-        flex-direction: column-reverse;
-        align-items: flex-end;
-        gap: 0.45rem;
-      }
-
-      #chapter-navigation[data-corner="left"] {
-        right: auto;
-        left: max(0.875rem, env(safe-area-inset-left));
-        align-items: flex-start;
-      }
-
-      #chapter-menu {
-        display: block;
-        padding-inline: 0.9rem;
-        border-radius: 2rem;
-        box-shadow: var(--menu-shadow);
-      }
-
-      #chapter-menu[aria-expanded="false"] + #chapter-actions {
-        display: none;
-      }
-
-      #chapter-actions {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 0.35rem;
-        padding: 0.35rem;
-        border: 1px solid var(--line);
-        border-radius: 0.6rem;
-        background: var(--surface);
-        box-shadow: var(--menu-shadow);
-      }
-
-      #chapter-corner {
-        display: block;
-        grid-column: 1 / -1;
-        font-size: 0.875rem;
-      }
     }
   </style>
-  <script type="module" src="./reader.js?v=abdc9191d85d"></script>
+  <script type="module" src="./reader.js?v=bab86800233a"></script>
 </head>
 <body>
   <header>
@@ -318,18 +377,55 @@
         </details>
       </div>
       <div id="chapter-controls" hidden>
-        <label for="chapter-select">章节</label>
-        <select id="chapter-select"></select>
         <article aria-labelledby="chapter-title">
           <h2 id="chapter-title" tabindex="-1"></h2>
           <div id="chapter-body"></div>
         </article>
-        <nav id="chapter-navigation" aria-label="章节导航" data-corner="right">
-          <button id="chapter-menu" type="button" aria-expanded="false" aria-controls="chapter-actions">翻章</button>
+        <button id="chapter-continue" type="button">下一章</button>
+        <p id="chapter-end" hidden>已经是最后一章。</p>
+        <p id="chapter-status" role="status"></p>
+        <nav id="chapter-navigation" aria-label="阅读菜单" data-corner="right">
+          <button id="chapter-menu" type="button" aria-expanded="false" aria-controls="chapter-actions">菜单</button>
           <div id="chapter-actions">
-            <button id="chapter-prev" type="button" disabled>上一章</button>
-            <button id="chapter-next" type="button" disabled>下一章</button>
-            <button id="chapter-corner" type="button">移到左下角</button>
+            <div class="menu-row">
+              <label for="chapter-select">章节</label>
+              <select id="chapter-select"></select>
+            </div>
+            <div class="menu-row">
+              <button id="chapter-prev" type="button" disabled>上一章</button>
+              <button id="chapter-next" type="button" disabled>下一章</button>
+            </div>
+            <div class="menu-row" role="group" aria-label="字号">
+              <span>字号</span>
+              <button id="font-smaller" type="button" aria-label="减小字号">A−</button>
+              <output id="font-size">17</output>
+              <button id="font-larger" type="button" aria-label="增大字号">A+</button>
+            </div>
+            <div class="menu-row" role="group" aria-label="行距">
+              <span>行距</span>
+              <button type="button" data-setting="leading" data-value="compact">紧凑</button>
+              <button type="button" data-setting="leading" data-value="normal">适中</button>
+              <button type="button" data-setting="leading" data-value="loose">宽松</button>
+            </div>
+            <div class="menu-row" role="group" aria-label="主题">
+              <span>主题</span>
+              <button type="button" data-setting="theme" data-value="light">浅色</button>
+              <button type="button" data-setting="theme" data-value="dark">深色</button>
+            </div>
+            <div class="menu-row" role="group" aria-label="菜单位置">
+              <span>位置</span>
+              <button type="button" data-setting="corner" data-value="left">左手</button>
+              <button type="button" data-setting="corner" data-value="right">右手</button>
+            </div>
+            <div id="awake-row" class="menu-row" role="group" aria-label="屏幕常亮" hidden>
+              <span>常亮</span>
+              <button type="button" data-setting="awake" data-value="on">开</button>
+              <button type="button" data-setting="awake" data-value="off">关</button>
+            </div>
+            <div id="offline-row" class="menu-row" hidden>
+              <span>离线</span>
+              <button id="save-offline" type="button">保存整本书</button>
+            </div>
           </div>
         </nav>
       </div>

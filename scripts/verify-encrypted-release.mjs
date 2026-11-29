@@ -1,10 +1,11 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { decryptBook, requireBookData } from './book-package.mjs';
+import { readerFiles } from './reader-site.mjs';
 
 async function verify(source, site, password) {
   const entries = (await readdir(site)).sort();
-  const expected = ['book.json', 'crypto.js', 'index.html', 'reader.js'];
+  const expected = ['book.json', ...await readerFiles()].sort();
   if (entries.join('\n') !== expected.join('\n')) throw new Error();
 
   const contents = await decryptBook(await readFile(join(site, 'book.json'), 'utf-8'), password);
