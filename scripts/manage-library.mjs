@@ -1,6 +1,9 @@
-import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { importContentKey, openContent } from '../locked-reader/content.js';
 import { decryptBook, encryptBook, requireBookData, validChapterIds } from './book-package.mjs';
+import { copyReaderScripts, readerPage } from './reader-site.mjs';
+import { contentKeys, publishBook } from './site-content.mjs';
 
 const seed = {
   id: '229314',
@@ -8,7 +11,6 @@ const seed = {
   chapterIds: Array.from({ length: 15 }, (_, index) => index + 1),
 };
 const manifestName = 'index.json';
-const readerScripts = ['reader.js', 'crypto.js'];
 
 class LibraryError extends Error {}
 
@@ -136,7 +138,12 @@ function syncEndpoint(value) {
 }
 
 async function readerHtml(endpoint) {
-  const html = await readFile(new URL('../locked-reader/index.html', import.meta.url), 'utf-8');
+  let html;
+  try {
+    html = await readerPage();
+  } catch {
+    throw new LibraryError('Unexpected reader template.');
+  }
   if (!endpoint) return html;
 
   const marker = '<meta name="reader-sync-endpoint" content="">';
@@ -149,19 +156,53 @@ async function readerHtml(endpoint) {
     .replace(connectionPolicy, "connect-src 'self' " + endpoint.origin);
 }
 
-async function writeRelease(site, volumes, encryptedIndex, html) {
+// The source site shows some characters as small pictures. glyph-text.json maps the SHA-256 digest of
+// each picture to the Unicode code point (in hexadecimal) of the character it shows.
+async function readGlyphText() {
+  try {
+    const list = JSON.parse(await readFile(new URL('./glyph-text.json', import.meta.url), 'utf-8'));
+    const entries = Object.entries(list);
+    if (!Array.isArray(list) && entries.every(([digest, code]) =>
+      /^[0-9a-f]{64}$/.test(digest) && typeof code === 'string' && /^[0-9a-f]{4,5}$/.test(code))) {
+      return Object.fromEntries(entries.map(([digest, code]) => [digest, String.fromCodePoint(parseInt(code, 16))]));
+    }
+  } catch {
+    // Reported below.
+  }
+  throw new LibraryError('Invalid glyph text list.');
+}
+
+// The published site holds each chapter as its own small file, so a phone only downloads what it shows.
+// The saved library keeps whole books; nothing here changes it.
+async function writeRelease(site, library, password, html) {
   const books = join(site, 'library');
   await mkdir(site);
   await mkdir(books);
   await writeFile(join(site, 'index.html'), html, 'utf-8');
-  for (const file of readerScripts) {
-    await copyFile(new URL('../locked-reader/' + file, import.meta.url), join(site, file));
+  await copyReaderScripts(site);
+
+  const glyphText = await readGlyphText();
+  const keys = contentKeys(password);
+  const readerKey = await importContentKey(keys.encryption);
+  const catalog = { format: 2, key: keys.encryption.toString('base64'), books: [] };
+  const totals = { files: 0, bytes: 0, glyphsAsText: 0, glyphsAsImages: 0, noticesRemoved: 0 };
+  for (const entry of library.manifest.books) {
+    const book = JSON.parse(library.volumes.get(entry.id).serialized);
+    const { files, manifest, counts } = publishBook(keys, entry, book, glyphText);
+    await mkdir(join(books, entry.id));
+    for (const [name, { file, value }] of files) {
+      // Read every file back the way the reader will before publishing it.
+      if (JSON.stringify(await openContent(readerKey, file)) !== JSON.stringify(value)) {
+        throw new Error('Verification failed');
+      }
+      await writeFile(join(books, entry.id, name), file);
+      totals.files += 1;
+      totals.bytes += file.length;
+    }
+    for (const count of Object.keys(counts)) totals[count] += counts[count];
+    catalog.books.push({ id: entry.id, title: entry.title, manifest });
   }
-  for (const [id, volume] of volumes) {
-    await writeFile(join(books, id + '.json'), volume.encrypted, 'utf-8');
-  }
-  await writeFile(join(books, manifestName), encryptedIndex, 'utf-8');
-  await copyFile(join(books, seed.id + '.json'), join(site, 'book.json'));
+  await writeFile(join(books, manifestName), await sealVerified(JSON.stringify(catalog), password), 'utf-8');
   const alias = join(site, 'locked');
   await mkdir(alias);
   await writeFile(join(alias, 'index.html'), [
@@ -174,6 +215,7 @@ async function writeRelease(site, volumes, encryptedIndex, html) {
     '<a href="../">进入阅读器</a>',
     '</html>',
   ].join('\n'), 'utf-8');
+  return totals;
 }
 
 async function main() {
@@ -188,7 +230,7 @@ async function main() {
   const encryptedIndex = index === library.originalIndex
     ? library.encryptedIndex
     : await sealVerified(index, password);
-  await writeRelease(site, library.volumes, encryptedIndex, html);
+  const published = await writeRelease(site, library, password, html);
 
   for (const [id, book] of library.volumes) {
     await writeFile(join(folder, id + '.json'), book.encrypted, 'utf-8');
@@ -196,6 +238,11 @@ async function main() {
   await writeFile(join(folder, manifestName), encryptedIndex, 'utf-8');
   const count = library.manifest.books.reduce((sum, entry) => sum + entry.chapterIds.length, 0);
   console.log('Encrypted library verified: ' + library.volumes.size + ' books, ' + count + ' chapters.');
+  console.log(
+    'Published site: ' + published.files + ' content files, ' + published.bytes + ' bytes; ' +
+    published.glyphsAsText + ' glyph images shown as text, ' + published.glyphsAsImages + ' kept as images; ' +
+    published.noticesRemoved + ' site notices removed.',
+  );
 }
 
 main().catch(error => {
