@@ -22,7 +22,8 @@ PNG_PATH = re.compile(r"/asset/fonts/[0-9]+\.png")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 HTML_LIMIT = 2 * 1024 * 1024
 PNG_LIMIT = 256 * 1024
-TOTAL_LIMIT = 32 * 1024 * 1024
+TOTAL_LIMIT = 128 * 1024 * 1024
+MAX_CHAPTER_PAGES = 500
 REQUEST_GAP = 1.5
 RETRY_DELAYS = (3, 6)
 TRANSIENT_ERRORS = frozenset(("request timed out", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"))
@@ -142,6 +143,7 @@ class ChapterParser(HTMLParser):
         self.found_content = False
         self.ignored_tag = None
         self.content_stack = []
+        self.next_href = None
 
     def handle_starttag(self, tag, attrs):
         if self.ignored_tag:
@@ -153,6 +155,8 @@ class ChapterParser(HTMLParser):
             self.found_title = self.in_title = True
 
         attributes = dict(attrs)
+        if tag == "a" and self.next_href is None and attributes.get("id") == "next":
+            self.next_href = attributes.get("href") or ""
         if not self.content_stack:
             if not self.found_content and attributes.get("id") == "chapter-content":
                 self.found_content = True
@@ -220,14 +224,34 @@ class ChapterParser(HTMLParser):
         self.paragraph = None
 
 
-def parse_chapter(html, chapter_root=CHAPTER_ROOT):
+def chapter_page_url(chapter_url, page):
+    return chapter_url if page == 1 else f"{chapter_url}?page={page}"
+
+
+def continues_on_next_page(next_href, chapter_url, page):
+    """Report whether the page's "next" link is the following page of the same chapter."""
+    page_url = chapter_page_url(chapter_url, page)
+    target = source_url(next_href, page_url)
+    if not target or target.path != urlsplit(chapter_url).path:
+        return False  # The next chapter.
+    if target.query == f"page={page + 1}":
+        return True
+    if target.query != urlsplit(page_url).query:
+        # Any other page of this chapter means the site changed its paging scheme.
+        raise ValueError("Unexpected chapter page link")
+    return False  # "#": the last page of the last chapter.
+
+
+def parse_chapter(html, chapter_root=CHAPTER_ROOT, chapter_id=1, page=1):
+    """Parse one page of a chapter; the site splits each chapter across ?page=2, ?page=3, ..."""
     parser = ChapterParser(chapter_root)
     parser.feed(html)
     parser.close()
     title = HTML_SPACE.sub(" ", "".join(parser.title_parts)).strip()
-    if not title or not parser.paragraphs or parser.content_stack:
+    if not title or not parser.paragraphs or parser.content_stack or parser.next_href is None:
         raise ValueError("Invalid chapter structure")
-    return title, parser.paragraphs
+    chapter_url = f"{chapter_root}{chapter_id}.html"
+    return title, parser.paragraphs, continues_on_next_page(parser.next_href, chapter_url, page)
 
 
 class Upstream:
@@ -358,6 +382,32 @@ def parse_png(body):
     return body
 
 
+def read_chapter(upstream, checkpoint, chapter_root, chapter_id):
+    """Download every page of a chapter and join them into one title and paragraph list."""
+    label = f"chapter {chapter_id}"
+    chapter_url = f"{chapter_root}{chapter_id}.html"
+    paragraphs = []
+    for page in range(1, MAX_CHAPTER_PAGES + 1):
+        page_label = label if page == 1 else f"{label} page {page}"
+        try:
+            page_title, page_paragraphs, has_next = read_resource(
+                upstream, checkpoint, chapter_page_url(chapter_url, page), "text/html", HTML_LIMIT, page_label,
+                lambda body, page=page: parse_chapter(body.decode("utf-8-sig"), chapter_root, chapter_id, page),
+            )
+        except ValueError:
+            raise SyncError(f"{page_label}: unexpected chapter content") from None
+
+        if page == 1:
+            title, notice = page_title, page_paragraphs[0]
+        elif page_paragraphs[0] == notice:
+            # Every page opens with the same site notice; keep only the first page's copy.
+            page_paragraphs = page_paragraphs[1:]
+        paragraphs += page_paragraphs
+        if not has_next:
+            return title, paragraphs, page
+    raise SyncError(f"{label}: too many pages")
+
+
 def sync_chapters(upstream, book_url=CATALOG_URL, checkpoint=None):
     book_id, catalog_url = normalize_book_url(book_url)
     chapter_root = f"{ORIGIN}/read/{book_id}/"
@@ -374,16 +424,11 @@ def sync_chapters(upstream, book_url=CATALOG_URL, checkpoint=None):
     for chapter_id in catalog_ids:
         label = f"chapter {chapter_id}"
         try:
-            title, paragraphs = read_resource(
-                upstream, checkpoint, f"{chapter_root}{chapter_id}.html", "text/html", HTML_LIMIT, label,
-                lambda body: parse_chapter(body.decode("utf-8-sig"), chapter_root),
-            )
+            title, paragraphs, pages = read_chapter(upstream, checkpoint, chapter_root, chapter_id)
         except SyncUnavailable as error:
             missing_chapter_ids.append(chapter_id)
             print(f"{error}, continuing with available chapters", flush=True)
             continue
-        except ValueError:
-            raise SyncError(f"{label}: unexpected chapter content") from None
 
         for paragraph in paragraphs:
             for part in paragraph:
@@ -392,7 +437,7 @@ def sync_chapters(upstream, book_url=CATALOG_URL, checkpoint=None):
 
         chapter_ids.append(chapter_id)
         chapters.append({"title": title, "paragraphs": paragraphs})
-        print(f"{label}: {len(paragraphs)} paragraphs", flush=True)
+        print(f"{label}: {len(paragraphs)} paragraphs on {pages} pages", flush=True)
 
     if not chapters:
         raise SyncError("sync: no chapters downloaded")
