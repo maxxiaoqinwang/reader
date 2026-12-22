@@ -254,6 +254,16 @@ def parse_chapter(html, chapter_root=CHAPTER_ROOT, chapter_id=1, page=1):
     return title, parser.paragraphs, continues_on_next_page(parser.next_href, chapter_url, page)
 
 
+def parse_book_text(html, book_url):
+    """Parse a book page that holds the text itself: the site shows a short work without a chapter list."""
+    parser = ChapterParser(book_url)
+    parser.feed(html)
+    parser.close()
+    if not parser.found_content or parser.content_stack:
+        raise ValueError("Invalid book text structure")
+    return parser.paragraphs
+
+
 class Upstream:
     def __init__(self):
         self.started = False
@@ -365,15 +375,23 @@ def read_resource(upstream, checkpoint, url, media_type, limit, label, parse, *,
     return parsed
 
 
-def parse_catalog_response(body, book_id):
-    contents = read_catalog(body.decode("utf-8-sig"), book_id)
+def parse_catalog_response(body, book_id, book_url):
+    """Return the book title, its chapter numbers, and the text on the book page when there are no chapters."""
+    html = body.decode("utf-8-sig")
+    contents = read_catalog(html, book_id)
     catalog_ids = sorted(contents.chapter_ids)
+    text = None
     if not catalog_ids:
-        raise SyncError("catalog: no chapter links")
+        try:
+            text = parse_book_text(html, book_url)
+        except ValueError:
+            pass
+        if not text:
+            raise SyncError("catalog: no chapter links")
     book_title = contents.book_title()
     if not book_title:
         raise SyncError("catalog: missing book title")
-    return book_title, catalog_ids
+    return book_title, catalog_ids, text
 
 
 def parse_png(body):
@@ -408,14 +426,46 @@ def read_chapter(upstream, checkpoint, chapter_root, chapter_id):
     raise SyncError(f"{label}: too many pages")
 
 
+def read_book_text(upstream, checkpoint, book_url, first_page):
+    """Join the text on a book page with any that continues on ?page=2, ?page=3, ...
+
+    The book page has no "next" link to follow. Its page numbers turn the comments under the text, and a
+    page past the end of the text shows only the site notice, so stop at the first page that adds nothing.
+    """
+    paragraphs = list(first_page)
+    for page in range(2, MAX_CHAPTER_PAGES + 1):
+        label = f"chapter 1 page {page}"
+        try:
+            page_paragraphs = read_resource(
+                upstream, checkpoint, chapter_page_url(book_url, page), "text/html", HTML_LIMIT, label,
+                lambda body: parse_book_text(body.decode("utf-8-sig"), book_url),
+            )
+        except ValueError:
+            raise SyncError(f"{label}: unexpected chapter content") from None
+
+        if page_paragraphs == first_page:
+            return paragraphs, page - 1  # The site ignored the page number.
+        if page_paragraphs and page_paragraphs[0] == first_page[0]:
+            page_paragraphs = page_paragraphs[1:]
+        if not page_paragraphs:
+            return paragraphs, page - 1
+        paragraphs += page_paragraphs
+    raise SyncError("chapter 1: too many pages")
+
+
 def sync_chapters(upstream, book_url=CATALOG_URL, checkpoint=None):
     book_id, catalog_url = normalize_book_url(book_url)
     chapter_root = f"{ORIGIN}/read/{book_id}/"
-    book_title, catalog_ids = read_resource(
+    book_title, catalog_ids, book_text = read_resource(
         upstream, checkpoint, catalog_url, "text/html", HTML_LIMIT, "catalog",
-        lambda body: parse_catalog_response(body, book_id), fresh=True,
+        lambda body: parse_catalog_response(body, book_id, catalog_url), fresh=True,
     )
-    print(f"catalog: {len(catalog_ids)} chapters", flush=True)
+    if book_text:
+        # The whole work is one chapter, named after the book.
+        catalog_ids = [1]
+        print("catalog: no chapter list, the text is on the book page", flush=True)
+    else:
+        print(f"catalog: {len(catalog_ids)} chapters", flush=True)
 
     chapter_ids = []
     missing_chapter_ids = []
@@ -424,7 +474,11 @@ def sync_chapters(upstream, book_url=CATALOG_URL, checkpoint=None):
     for chapter_id in catalog_ids:
         label = f"chapter {chapter_id}"
         try:
-            title, paragraphs, pages = read_chapter(upstream, checkpoint, chapter_root, chapter_id)
+            if book_text:
+                title = book_title
+                paragraphs, pages = read_book_text(upstream, checkpoint, catalog_url, book_text)
+            else:
+                title, paragraphs, pages = read_chapter(upstream, checkpoint, chapter_root, chapter_id)
         except SyncUnavailable as error:
             missing_chapter_ids.append(chapter_id)
             print(f"{error}, continuing with available chapters", flush=True)

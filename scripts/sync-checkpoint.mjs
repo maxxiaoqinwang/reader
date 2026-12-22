@@ -22,11 +22,13 @@ function canonicalSource(bookId, url, mediaType) {
     return /^\/asset\/fonts\/[0-9]+\.png$/.test(path);
   }
   if (mediaType !== 'text/html') return false;
-  if (path === '/book/' + bookId + '.html') return true;
 
   // A chapter continues on ?page=2, ?page=3, ...; its first page has no query.
-  const chapter = /^\/read\/([1-9][0-9]*)\/[1-9][0-9]*\.html(?:\?page=(?:[2-9]|[1-9][0-9]+))?$/.exec(path);
-  return chapter?.[1] === bookId;
+  // So does the book page of a work without chapters, which holds the text itself.
+  const laterPage = '(?:\\?page=(?:[2-9]|[1-9][0-9]+))?$';
+  const page = new RegExp('^/book/([1-9][0-9]*)\\.html' + laterPage).exec(path) ??
+    new RegExp('^/read/([1-9][0-9]*)/[1-9][0-9]*\\.html' + laterPage).exec(path);
+  return page?.[1] === bookId;
 }
 
 async function statIfPresent(path) {
